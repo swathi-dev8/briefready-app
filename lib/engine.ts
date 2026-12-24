@@ -79,7 +79,34 @@ export function analyze(
       while (cs > 0 && !",;.!?\n".includes(text[cs - 1])) cs--;
       let ce = span.end;
       while (ce < text.length && !",;.!?\n".includes(text[ce])) ce++;
-      const hedge = markers.find((k) => k.kind === "HEDGE" && overlaps(k.span, { start: cs, end: ce }));
+      const hedge = markers.find((k) => {
+    if (k.kind !== "HEDGE") return false;
+
+    if (!overlaps(k.span, { start: cs, end: ce })) {
+        return false;
+    }
+
+    const isApproximate =
+        /^(around|about|roughly|approximately|nearly|almost|close to|more or less)$/i
+            .test(k.quote.trim());
+
+    if (isApproximate) {
+        // Only affect the value immediately following
+        // the approximate wording.
+        if (k.span.end > span!.start) return false;
+
+        const between = text.slice(
+            k.span.end,
+            span!.start
+        );
+
+        return /^\s*$/.test(between) &&
+            /^(?:₹|\$|€|£|Rs\.?\s*|INR\s*|USD\s*)?\s*\d/i
+                .test(quote!.trim());
+    }
+
+    return true;
+});
       if (hit) {
         status = "UNCLEAR";
         code = hit.code;
@@ -89,10 +116,26 @@ export function analyze(
           quote = hit.quote;
         }
       } else if (hedge) {
-        status = "UNCLEAR";
-        code = "HEDGE";
-        reason = `Hedged wording in the same clause (${q(hedge.quote)}).`;
-      }
+    status = "UNCLEAR";
+    code = "HEDGE";
+    reason = `Hedged wording in the same clause (${q(hedge.quote.trim())}).`;
+
+    if (hedge.span.end <= span.start) {
+        const between = text.slice(
+            hedge.span.end,
+            span.start
+        );
+
+        if (/^\s*$/.test(between)) {
+            span = {
+                start: hedge.span.start,
+                end: span.end
+            };
+
+            quote = text.slice(span.start, span.end);
+        }
+    }
+}
     } else {
       const u = (slot.unclear ?? [])
         .map((x) => ({ x, m: firstMatch([x.re], text) }))
@@ -108,14 +151,53 @@ export function analyze(
         status = "MISSING";
       }
     }
+
+
+    // ---- Use verified AI claims to fill missing slots
+    let fromModel = false;
+
+    if (status === "MISSING") {
+      const candidates = (opts.claims ?? []).filter(
+        (c) =>
+          c.slotId === slot.id &&
+          !used_(c.span)
+      );
+
+      const candidate = candidates[0];
+
+      if (candidate) {
+        span = candidate.span;
+        quote = candidate.quote;
+
+        // A model mapping alone does not prove that
+        // the specific checklist decision is confirmed.
+        status = "UNCLEAR";
+
+        reason =
+          candidate.reason ||
+          "The client mentioned a related requirement, but this decision needs clarification.";
+
+        code = "AI_MAPPING";
+        fromModel = true;
+      }
+    }
+
     result.set(slot.id, status);
     if (span) used.push(span);
 
     const parent = slot.dependsOn ? result.get(slot.dependsOn) : undefined;
     const base: Item = {
-      id: id(), slotId: slot.id, label: slot.label, kind: slot.kind, status, tier: slot.tier, why: slot.why,
-      source: "rules", text: "", rank: TIER_RANK[slot.tier] * 100 + pos,
-    };
+  id: id(),
+  slotId: slot.id,
+  label: slot.label,
+  kind: slot.kind,
+  status,
+  tier: slot.tier,
+  why: slot.why,
+  source: fromModel ? "model" : "rules",
+  text: "",
+  rank: TIER_RANK[slot.tier] * 100 + pos,
+};
     if (status === "MISSING") {
       // A child decision is only raised when its parent is mentioned. A trigger phrase says why.
       if (slot.dependsOn && (!parent || parent === "MISSING")) {

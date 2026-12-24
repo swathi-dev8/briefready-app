@@ -65,4 +65,5 @@ export interface Claim {
   status: "CONFIRMED" | "UNCLEAR";
   quote: string;
   reason?: string;
+  slotId?: string;
 }

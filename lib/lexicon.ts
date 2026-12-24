@@ -56,7 +56,7 @@ export const REL_CAP = new RegExp(
 );
 
 export const HEDGE_RE =
-  /\b(maybe|probably|perhaps|possibly|i think|not sure|might|could be|or something|something like|roughly|approximately)\b/gi;
+  /\b(?:maybe|probably|perhaps|possibly|i think|not sure|might|could be|or something|something like|roughly|approximately|around|about|nearly|almost|close to|more or less)\b(?=\s*\S|$)/gi;
 
 export const RANGE_RE = /(?<![-\/.\d])\d[\d,.]*\s?(?:-|\u2013|to)\s?\d[\d,.]*(?![-\/.]\d)(?:\s?(?:k\b|lakhs?\b))?(?:\s+[A-Za-z]+)?/g;
 
