@@ -1,0 +1,21 @@
+{
+  "passed": 15,
+  "total": 15,
+  "tests": [
+    "cash-on-delivery only excludes online payments and gateway questions",
+    "content dates do not become project deadlines",
+    "two project deadlines remain unresolved",
+    "modern website is a deliverable; modern remains unclear",
+    "login exclusions do not raise sign-in and recovery decisions",
+    "literal quote is insufficient if the surrounding clause is negative",
+    "number and currency comparisons preserve decimal meaning",
+    "fabricated quotes and prompt instructions are rejected",
+    "client answers unblock dependent questions without fake original evidence",
+    "undecided responses do not become facts; exclusions hide children",
+    "actual confirmed user actions are included in deliverables checklist",
+    "gap review only suppresses supported nonessential and topic-related gaps",
+    "saved drafts, question edits and checks survive serialization",
+    "mocked model pipeline verifies rule items too and does not accept unsupported claims",
+    "invalid model replies safely fall back"
+  ]
+}

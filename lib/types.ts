@@ -33,6 +33,13 @@ export interface Item {
   rank?: number;
   source: "rules" | "model" | "user";
   edited?: boolean;
+  /** True only when a capability is explicitly excluded, not merely unspecified. */
+  excluded?: boolean;
+  dependsOn?: string;
+  /** User-recorded answer, never represented as a verified quote from the original request. */
+  clarification?: string;
+  /** Source phrase is traceable; semantic review is separate. */
+  verification?: "code" | "model-reviewed" | "user" | "unverified";
 }
 
 export interface SlotInfo {
@@ -40,6 +47,7 @@ export interface SlotInfo {
   label: string;
   tier: Tier;
   why: string;
+  dependsOn?: string;
 }
 
 export interface Analysis {
@@ -55,6 +63,8 @@ export interface Analysis {
     dropped: number;
     demoted: number;
     note?: string;
+    suppressed?: number;
+    semanticChecked?: number;
   };
 }
 

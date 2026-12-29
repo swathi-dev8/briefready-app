@@ -1,0 +1,15 @@
+{
+  "datasetCases": 24,
+  "executedCases": 23,
+  "rule": {
+    "hits": 47,
+    "total": 81,
+    "quotes": 61,
+    "valid": 61
+  },
+  "priorRound2": {
+    "hits": 39,
+    "total": 81
+  },
+  "limitations": "Partial development annotations only; quote matching is permissive. Not a full accuracy or false-confirmed measure. No live model results included."
+}

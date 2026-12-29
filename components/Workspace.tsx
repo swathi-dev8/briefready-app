@@ -1,8 +1,12 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useState, useRef } from "react";
 import { useSearchParams } from "next/navigation";
 import Header from "./Header";
+import ClarificationPanel from "./ClarificationPanel";
+import ReliabilityReport from "./ReliabilityReport";
+import {applyClarification,reconcileDependencies} from "@/lib/clarify";
+import {loadSaved,storeSaved,activeId,setActive,type Saved} from "@/lib/storage";
 import { Analysis, Item, Status } from "@/lib/types";
 import { TYPES } from "@/lib/checklists";
 import { SAMPLES } from "@/lib/samples";
@@ -12,26 +16,8 @@ import {
 } from "@/lib/derive";
 
 type Tab = "lanes" | "brief" | "checklist" | "questions";
-interface Saved { id: string; title: string; at: number; analysis: Analysis; items: Item[] }
-
-const KEY = "briefready.saved.v1";
-const loadSaved = (): Saved[] => {
-  try {
-    return JSON.parse(localStorage.getItem(KEY) || "[]");
-  } catch {
-    return [];
-  }
-};
-const store = (xs: Saved[]) => {
-  try {
-    localStorage.setItem(KEY, JSON.stringify(xs.slice(0, 12)));
-  } catch {
-    /* storage full or blocked: the app still works, it just does not remember */
-  }
-};
-
 const LANES: { status: Status; title: string; hint: string; chip: string; bar: string }[] = [
-  { status: "CONFIRMED", title: "Confirmed", hint: "The client said it clearly.", chip: "bg-status-confirmed-bg text-status-confirmed-fg", bar: "border-l-status-confirmed-bg" },
+  { status: "CONFIRMED", title: "Confirmed", hint: "Stated clearly or recorded by you.", chip: "bg-status-confirmed-bg text-status-confirmed-fg", bar: "border-l-status-confirmed-bg" },
   { status: "UNCLEAR", title: "Unclear", hint: "Mentioned, but vague, relative or unsure.", chip: "bg-status-unclear-bg text-status-unclear-fg", bar: "border-l-status-unclear-bg" },
   { status: "MISSING", title: "Missing", hint: "Not said, but this kind of project needs it.", chip: "bg-status-missing-bg text-status-missing-fg", bar: "border-l-status-missing-bg" },
 ];
@@ -54,27 +40,27 @@ async function copy(text: string) {
     ta.value = text;
     document.body.appendChild(ta);
     ta.select();
-    const ok = document.execCommand("copy");
-    document.body.removeChild(ta);
-    return ok;
+    try { return document.execCommand("copy"); } catch { return false; } finally { document.body.removeChild(ta); }
   }
 }
 
 function CopyButton({ text, label, icon = "content_copy" }: { text: string; label: string; icon?: string }) {
   const [done, setDone] = useState(false);
+  const [failed,setFailed]=useState(false);
   return (
     <button
       type="button"
       className={btn}
       onClick={async () => {
+        setFailed(false);
         if (await copy(text)) {
           setDone(true);
           setTimeout(() => setDone(false), 1500);
-        }
+        } else {setFailed(true);}
       }}
     >
       <span className="material-symbols-outlined text-body-md" aria-hidden="true">{done ? "check" : icon}</span>
-      {done ? "Copied" : label}
+      {done ? "Copied" : failed ? "Copy failed — select text manually" : label}
     </button>
   );
 }
@@ -82,6 +68,7 @@ function CopyButton({ text, label, icon = "content_copy" }: { text: string; labe
 const titleOf = (a: Analysis) => {
   const d = a.items.find((i) => i.slotId === "deliverable" && i.quote);
   const t = (d?.quote ?? a.text).trim();
+  if (!t) return "Untitled request";
   return t.length > 48 ? t.slice(0, 45) + "..." : t[0].toUpperCase() + t.slice(1);
 };
 
@@ -106,110 +93,109 @@ export default function Workspace() {
   const [done, setDone] = useState<Record<string, boolean>>({});
   const [noteOpen, setNoteOpen] = useState(false);
   const [note, setNote] = useState("");
+  const [storageFailed,setStorageFailed]=useState(false);
+  const running=useRef(false);
+  const mounted=useRef(false);
 
   useEffect(() => {
-    setSaved(loadSaved());
-    setLoaded(true);
-    if (params.get("sample")) setText(SAMPLES[0].text);
+    if(mounted.current)return;
+    mounted.current=true;
+    const history=loadSaved();
+    setSaved(history);setLoaded(true);
+    if(params.get("sample"))setText(SAMPLES[0].text);
+    const active=history.find(s=>s.id===activeId());
+    if(active)open(active);
   }, [params]);
   useEffect(() => {
-    if (loaded) store(saved);
-  }, [saved, loaded]);
-  // keep the saved copy in step with the user's edits
-  useEffect(() => {
-    if (!curId) return;
-    setSaved((xs) => xs.map((s) => (s.id === curId ? { ...s, items } : s)));
-  }, [items, curId]);
+    if(loaded)setStorageFailed(!storeSaved(saved));
+  }, [saved,loaded]);
+  useEffect(()=>{
+    if(!loaded || !curId)return;
+    setSaved(xs=>xs.map(s=>s.id===curId?{...s,items,brief,qtext,briefDirty,qDirty,done,tab}:s));
+  },[loaded,curId,items,brief,qtext,briefDirty,qDirty,done,tab]);
+  useEffect(()=>{
+    if(loaded)setActive(view==="review"?curId:null);
+  },[loaded,view,curId]);
 
   const vis = useMemo(() => visibleItems(items), [items]);
   const checklist = useMemo(() => (a ? buildChecklist(a.slots, items) : []), [a, items]);
-  useEffect(() => {
-    if (a && !briefDirty) setBrief(buildBrief(a, items));
-  }, [a, items, briefDirty]);
-  useEffect(() => {
-    if (a && !qDirty) setQtext(questionsToText(buildQuestions(items)));
-  }, [a, items, qDirty]);
+  const generatedBrief=useMemo(()=>a?buildBrief(a,items):"",[a,items]);
+  const generatedQuestions=useMemo(()=>questionsToText(buildQuestions(items)),[items]);
+  const draft=briefDirty?brief:generatedBrief;
+  const questionDraft=qDirty?qtext:generatedQuestions;
+  const exportedBrief=briefDirty?"[Manually edited draft — review before sharing]\n\n"+draft:draft;
 
-  function open(an: Analysis, its: Item[], id: string | null) {
-    setA(an);
-    setItems(its);
-    setCurId(id);
-    setBriefDirty(false);
-    setQDirty(false);
-    setDone({});
-    setTab("lanes");
-    setNoteOpen(false);
-    setView("review");
-    window.scrollTo({ top: 0 });
+  function open(s:Saved) {
+    setA(s.analysis);setItems(s.items);setCurId(s.id);
+    setBrief(s.brief??"");setBriefDirty(!!s.briefDirty);setQtext(s.qtext??"");setQDirty(!!s.qDirty);
+    setDone(s.done??{});setTab(s.tab??"lanes");setNoteOpen(false);setNote("");setError("");setView("review");
+    window.scrollTo({top:0});
   }
-
-  async function run(src = text, typeOverride = type) {
+  function newRequest() {
+    if(running.current)return;
+    setView("requests");setText("");setType("");setError("");setCurId(null);setA(null);setItems([]);
+    setBrief("");setBriefDirty(false);setQtext("");setQDirty(false);setDone({});setTab("lanes");setNote("");setNoteOpen(false);
+    window.scrollTo({top:0});
+  }
+  async function run(src=text,typeOverride=type,replaceId?:string) {
+    if(running.current)return;
     setError("");
-    if (src.trim().length < 10) {
-      setError("Please paste a project request first (at least a sentence).");
-      return;
-    }
-    setBusy(true);
-    let result: Analysis | null = null;
+    if(src.trim().length<10){setError("Please paste a project request first (at least a sentence).");return;}
+    if(src.length>8000){setError("Keep the request under 8000 characters.");return;}
+    running.current=true;setBusy(true);
+    const ctrl=new AbortController();
+    const timer=setTimeout(()=>ctrl.abort(),46000);
+    let result:Analysis|null=null;
     try {
-      const res = await fetch("/api/analyze", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ text: src, type: typeOverride || undefined }),
-      });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || "Request failed");
-      result = data as Analysis;
-    } catch (e) {
-      if (e instanceof TypeError) {
-        // Server unreachable: the rule-based engine also runs in the browser.
-        const local = analyze(src.trim(), { type: typeOverride || undefined });
-        result = {
-          ...local,
-          stats: { mode: "rules", quotesChecked: local.items.filter((i) => i.quote).length, dropped: 0, demoted: 0, note: "Server not reachable, so the rule-based engine ran in your browser." },
-        };
-      } else setError(e instanceof Error ? e.message : "Something went wrong.");
-    }
-    setBusy(false);
-    if (result) {
-      const id = `r${Date.now()}`;
-      setSaved((xs) => [{ id, title: titleOf(result!), at: Date.now(), analysis: result!, items: result!.items }, ...xs].slice(0, 12));
-      open(result, result.items, id);
+      const res=await fetch("/api/analyze",{method:"POST",headers:{"Content-Type":"application/json"},
+        body:JSON.stringify({text:src,type:typeOverride||undefined}),signal:ctrl.signal});
+      const data=await res.json().catch(()=>null);
+      if(!res.ok) {
+        if(res.status===429)throw new Error("Too many requests. Please wait a minute and try again.");
+        if(res.status>=500)throw new TypeError("Server unavailable");
+        throw new Error(data?.error??"Invalid request");
+      }
+      if(!data||!Array.isArray(data.items)||!Array.isArray(data.slots)||!data.stats||typeof data.text!=="string")throw new TypeError("Invalid analysis response");
+      result=data as Analysis;
+    } catch(e) {
+      if(e instanceof TypeError || ctrl.signal.aborted) {
+        try {
+          const local=analyze(src.trim(),{type:typeOverride||undefined});
+          result={...local,stats:{mode:"rules",quotesChecked:local.items.filter(i=>i.quote).length,dropped:0,demoted:0,note:"The server did not complete analysis. Rule-based fallback ran in your browser; check the result."}};
+        } catch {setError("Analysis failed. Try a shorter request.");}
+      } else setError(e instanceof Error?e.message:"Something went wrong.");
+    } finally {clearTimeout(timer);running.current=false;setBusy(false);}
+    if(result) {
+      const existing=saved.find(s=>s.analysis.text===result!.text&&s.analysis.typeId===result!.typeId&&!s.briefDirty&&!s.qDirty&&!s.items.some(i=>i.edited)&&!Object.values(s.done??{}).some(Boolean));
+      const id=replaceId??existing?.id??crypto.randomUUID();
+      const s:Saved={id,title:titleOf(result),at:Date.now(),analysis:result,items:result.items,done:{},tab:"lanes"};
+      setSaved(xs=>[s,...xs.filter(x=>x.id!==id)].slice(0,12));open(s);
     }
   }
-
-  const update = (id: string, patch: Partial<Item>) => setItems((xs) => xs.map((x) => (x.id === id ? { ...x, ...patch } : x)));
-  const remove = (id: string) => setItems((xs) => xs.filter((x) => x.id !== id));
-  const add = (status: Status, t = "", label = "Added by you") =>
-    setItems((xs) => [...xs, { id: `u${Date.now()}`, text: t, label, kind: "Other", status, source: "user", edited: true, rank: 400 }]);
+  const update = (id:string,patch:Partial<Item>) => setItems(xs=>reconcileDependencies(xs.map(x=>x.id===id?{...x,...patch,edited:true,verification:"user"}:x)));
+  const remove = (id:string)=>setItems(xs=>reconcileDependencies(xs.filter(x=>x.id!==id)));
+  const add = (status:Status,t="",label="Added by you")=>setItems(xs=>[...xs,{id:crypto.randomUUID(),text:t,label,kind:"Other",status,source:"user",edited:true,verification:"user",rank:400}]);
+  const recordAnswer=(id:string,answer:string)=>setItems(xs=>applyClarification(xs,id,answer));
 
   // Highlighted original message. Spans are walked in order; overlaps are skipped.
   const marked = useMemo(() => {
     if (!a) return null;
-    const spans = vis.filter((i) => i.start !== undefined && i.status !== "MISSING").sort((x, y) => x.start! - y.start!);
-    const out: React.ReactNode[] = [];
-    let pos = 0;
-    for (const s of spans) {
-      if (s.start! < pos) continue;
-      if (s.start! > pos) out.push(a.text.slice(pos, s.start));
-      out.push(
-        <mark
-          key={s.id}
-          className={`px-1 py-0.5 rounded-sm transition-all duration-state-change ${MARK[s.status]} ${hot === s.id ? "quote-active" : ""}`}
-          onMouseEnter={() => setHot(s.id)}
-          onMouseLeave={() => setHot(null)}
-        >
-          {a.text.slice(s.start!, s.end!)}
-        </mark>
-      );
-      pos = s.end!;
-    }
-    out.push(a.text.slice(pos));
-    return out;
+    const spans=vis.filter(i=>!i.edited&&i.source!=="user"&&i.start!==undefined&&i.end!==undefined&&i.status!=="MISSING"&&i.start!>=0&&i.end!<=a.text.length&&i.end!>i.start!);
+    const boundaries=[...new Set([0,a.text.length,...spans.flatMap(i=>[i.start!,i.end!])])].sort((x,y)=>x-y);
+    return boundaries.slice(0,-1).map((start,k)=>{
+      const end=boundaries[k+1], covering=spans.filter(i=>i.start!<=start&&i.end!>=end);
+      const selected=covering.find(i=>i.id===hot)??covering.find(i=>i.status==="UNCLEAR")??covering[0];
+      const piece=a.text.slice(start,end);
+      if(!selected)return <span key={start}>{piece}</span>;
+      return <mark key={start} tabIndex={0} title={covering.map(i=>i.label).join("; ")}
+        className={`px-0.5 rounded-sm transition-all ${MARK[selected.status]} ${covering.some(i=>i.id===hot)?"quote-active":""}`}
+        onMouseEnter={()=>setHot(selected.id)} onMouseLeave={()=>setHot(null)}
+        onFocus={()=>setHot(selected.id)} onBlur={()=>setHot(null)}>{piece}</mark>;
+    });
   }, [a, vis, hot]);
 
   const checklistPlain = a ? buildChecklistText(checklist, done) : "";
-  const allText = a ? buildAll(a, items, brief, checklistPlain, qtext) : "";
+  const allText = a ? buildAll(a, items, exportedBrief, checklistPlain, questionDraft) : "";
 
   // dashboard numbers come from the saved briefs themselves
   const metrics = useMemo(() => {
@@ -247,9 +233,9 @@ export default function Workspace() {
     <>
       <span className="hidden sm:inline-flex items-center gap-gutter-xs px-gutter-sm py-gutter-xs rounded-full bg-dark-surface-container border border-dark-outline-variant text-dark-on-surface-variant">
         <span role="status" aria-label="Browser storage active" className="inline-block w-2 h-2 rounded-full bg-dark-primary" />
-        <span className="font-label text-label-sm">Saved in browser</span>
+        <span className="font-label text-label-sm">{storageFailed?"Storage unavailable":"Saved in browser"}</span>
       </span>
-      <button type="button" className={btnPrimary} onClick={() => { setView("requests"); setText(""); setType(""); setError(""); window.scrollTo({ top: 0 }); }}>
+      <button type="button" className={btnPrimary} onClick={newRequest} disabled={busy}>
         <span className="material-symbols-outlined text-body-md" aria-hidden="true">add</span>
         New request
       </button>
@@ -260,6 +246,7 @@ export default function Workspace() {
     <>
       <Header nav={nav} right={right} />
       <main className="flex-1 max-w-7xl w-full mx-auto px-gutter-lg py-gutter-lg flex flex-col gap-gutter-xl">
+        {storageFailed&&<p role="alert" className="text-dark-error">Browser storage is unavailable or full. Copy your work before closing this tab.</p>}
         {view === "requests" && (
           <>
             <section aria-label="Workspace summary" className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-gutter-md items-stretch">
@@ -348,8 +335,8 @@ export default function Workspace() {
                           </div>
                           <div className="flex items-center gap-gutter-sm">
                             <span className="font-mono text-mono-sm text-dark-on-surface-variant">{new Date(s.at).toLocaleDateString()}</span>
-                            <button type="button" className="font-label text-label-lg text-dark-on-surface-variant hover:text-dark-error" onClick={() => setSaved((xs) => xs.filter((x) => x.id !== s.id))}>Delete</button>
-                            <button type="button" className={btnPrimary} onClick={() => open(s.analysis, s.items, s.id)}>Open</button>
+                            <button type="button" className="font-label text-label-lg text-dark-on-surface-variant hover:text-dark-error" onClick={() => {if(!window.confirm("Delete this saved request from this browser?"))return;setSaved(xs=>xs.filter(x=>x.id!==s.id));if(curId===s.id)newRequest();}}>Delete</button>
+                            <button type="button" className={btnPrimary} onClick={() => open(s)}>Open</button>
                           </div>
                         </div>
                       </article>
@@ -361,18 +348,15 @@ export default function Workspace() {
 
             <section id="reliability" aria-label="Reliability" className={`${card} p-gutter-lg flex flex-col gap-gutter-sm`}>
               <h2 className="font-headline text-headline-md text-dark-on-surface">Reliability</h2>
-              <ul className="list-disc pl-gutter-lg text-body-md text-dark-on-surface-variant flex flex-col gap-gutter-xs">
-                <li>Every quote shown is looked up in your pasted text. A quote that is not found is dropped.</li>
-                <li>With a model key set, numbers in a model claim must appear in its quote, and a second check sees only the quote and the claim.</li>
-                <li>Without a key, a rule-based engine runs instead. It is simpler and will miss wording its patterns do not cover.</li>
-                <li>Accuracy on our 24 labelled test requests has not been measured yet. We will publish it with the failures.</li>
-              </ul>
+              <ReliabilityReport/>
             </section>
           </>
         )}
 
         {view === "review" && a && (
           <>
+            {error&&<p role="alert" className="text-dark-error">{error}</p>}
+            {busy&&<p role="status" className="text-dark-on-surface-variant">Reanalysing the request…</p>}
             <section className="flex flex-col lg:flex-row lg:items-center justify-between gap-gutter-md pb-gutter-md border-b border-dark-outline-variant">
               <div className="flex flex-col gap-gutter-xs">
                 <div className="flex flex-wrap items-center gap-gutter-sm">
@@ -382,12 +366,12 @@ export default function Workspace() {
                     Project type:
                     <select aria-label="Change project type" value={TYPES.some((t) => t.id === a.typeId) ? a.typeId : ""} disabled={busy}
                       className="bg-transparent border-0 p-0 pr-gutter-lg focus:ring-0 font-label text-label-sm"
-                      onChange={(e) => { setType(e.target.value); run(a.text, e.target.value); }}>
+                      onChange={(e) => {const next=e.target.value;if((briefDirty||qDirty||items.some(i=>i.edited)||Object.values(done).some(Boolean))&&!window.confirm("Changing project type recalculates the review and clears its manual edits. Continue?"))return;run(a.text,next,curId??undefined);}}>
                       {TYPES.map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}
                     </select>
                   </label>
                 </div>
-                <p className="text-body-sm text-dark-on-surface-variant">Hover any item to highlight its source phrase. Edit anything, then copy.</p>
+                <p className="text-body-sm text-dark-on-surface-variant">Hover or focus a source phrase or item to highlight it. Review, clarify and copy.</p>
               </div>
               <div className="flex flex-wrap items-center gap-gutter-sm">
                 <div className="inline-flex items-center gap-gutter-sm px-gutter-md py-gutter-xs rounded-md bg-dark-surface-container-low border border-dark-outline-variant">
@@ -437,7 +421,7 @@ export default function Workspace() {
                     <span className="font-label text-label-lg text-dark-on-surface">Checks on this run</span>
                     <p className="text-body-sm text-dark-on-surface-variant text-pretty">
                       {a.stats.quotesChecked} quotes looked up in your text; {a.stats.dropped} dropped, {a.stats.demoted} downgraded.{" "}
-                      {a.stats.mode === "model+rules" ? "A second model check saw only each quote and claim." : a.stats.note ? "" : "The model check did not run, so this is the rule-based engine only."}
+                      {a.stats.mode === "model+rules" ? `Independent support checks: ${a.stats.semanticChecked??0}. Context and source wording reviewed. ${a.stats.suppressed??0} irrelevant gaps suppressed.` : a.stats.note ? "" : "The model check did not run, so this is the rule-based engine only."}
                       {a.stats.note ? ` ${a.stats.note}` : ""}
                     </p>
                   </div>
@@ -461,7 +445,7 @@ export default function Workspace() {
                   </div>
                   <div className="flex gap-gutter-sm">
                     <CopyButton label={tab === "brief" ? "Copy brief" : tab === "questions" ? "Copy questions" : tab === "checklist" ? "Copy checklist" : "Copy all"}
-                      text={tab === "brief" ? brief : tab === "questions" ? qtext : tab === "checklist" ? checklistPlain : allText} />
+                      text={tab === "brief" ? exportedBrief : tab === "questions" ? questionDraft : tab === "checklist" ? checklistPlain : allText} />
                     <button type="button" className={btn} onClick={() => {
                       const url = URL.createObjectURL(new Blob([allText], { type: "text/markdown" }));
                       const el = document.createElement("a");
@@ -476,6 +460,13 @@ export default function Workspace() {
 
                 {tab === "lanes" && (
                   <div role="tabpanel" className="flex flex-col gap-gutter-lg">
+                    {items.some(i=>i.code==="IRRELEVANT"||i.code==="NOT_APPLICABLE")&&<details className={`${card} p-gutter-md`}>
+                      <summary className="cursor-pointer text-body-sm text-dark-on-surface-variant">Review omitted suggestions</summary>
+                      {items.filter(i=>i.code==="IRRELEVANT"||i.code==="NOT_APPLICABLE").map(i=><div key={i.id} className="border-t border-dark-outline-variant pt-gutter-sm mt-gutter-sm">
+                        <p className="text-body-md">{i.label}</p><p className="text-body-sm text-dark-on-surface-variant">{i.reason}{i.raisedBy?` — “${i.raisedBy}”`:""}</p>
+                        <button type="button" className={btn} onClick={()=>update(i.id,{code:undefined,status:"MISSING",text:i.label,reason:"Restored by you for review."})}>Restore for review</button>
+                      </div>)}
+                    </details>}
                     {LANES.map((lane) => {
                       const list = vis.filter((i) => i.status === lane.status);
                       return (
@@ -485,12 +476,14 @@ export default function Workspace() {
                             <span className="text-body-sm text-dark-on-surface-variant">{lane.hint}</span>
                           </div>
                           {list.map((i) => (
-                            <div key={i.id} onMouseEnter={() => setHot(i.id)} onMouseLeave={() => setHot(null)}
+                            <div key={i.id} onMouseEnter={() => setHot(i.id)} onMouseLeave={() => setHot(null)} onFocus={()=>setHot(i.id)} onBlur={()=>setHot(null)}
                               className={`${card} border-l-4 ${lane.bar} p-gutter-md flex flex-col gap-gutter-xs ${hot === i.id ? "quote-active" : ""}`}>
                               <textarea aria-label="Edit item" rows={2} value={i.text} placeholder="Describe this item"
                                 onChange={(e) => update(i.id, { text: e.target.value, edited: true })}
                                 className="w-full resize-none rounded bg-transparent border border-transparent focus:border-dark-outline-variant px-gutter-xs py-0 font-title text-title-sm text-dark-on-surface" />
-                              {i.quote && <p className="font-mono text-mono-sm text-dark-on-surface-variant px-gutter-xs">“{i.quote}”</p>}
+                              {i.quote && <p className="font-mono text-mono-sm text-dark-on-surface-variant px-gutter-xs">{i.edited?"Original wording (before your edit): ":""}“{i.quote}”</p>}
+                              {i.clarification&&<p className="text-body-sm text-dark-primary px-gutter-xs">Recorded client answer: {i.clarification}</p>}
+                              {i.excluded&&<span className="text-body-sm text-dark-secondary px-gutter-xs">Excluded from requested scope</span>}
                               {i.reason && <p className="text-body-sm text-dark-on-surface-variant px-gutter-xs">{i.reason}</p>}
                               {i.raisedBy && (
                                 <p className="text-body-sm text-dark-secondary px-gutter-xs">
@@ -502,8 +495,10 @@ export default function Workspace() {
                                 <select aria-label="Status" value={i.status} className={`${field} py-gutter-xs`}
                                   onChange={(e) => {
                                     const st = e.target.value as Status;
-                                    const fill = st === "CONFIRMED" && i.status !== "CONFIRMED" && !i.quote && i.text === i.label;
-                                    update(i.id, { status: st, edited: true, ...(fill ? { text: `${i.label}: ` } : {}) });
+                                    if(st==="CONFIRMED" && i.status!=="CONFIRMED" && (!i.text.trim()||(!i.quote&&i.text===i.label))) {
+                                      setError("Enter the client's actual answer before confirming this item, or use Client questions.");return;
+                                    }
+                                    update(i.id,{status:st,code:undefined,excluded:st==="CONFIRMED"?i.excluded:false});
                                   }}>
                                   <option value="CONFIRMED">Confirmed</option>
                                   <option value="UNCLEAR">Unclear</option>
@@ -524,17 +519,18 @@ export default function Workspace() {
                 {tab === "brief" && (
                   <div role="tabpanel" className={`${card} p-gutter-md flex flex-col gap-gutter-sm`}>
                     <div className="flex items-center justify-between gap-gutter-sm">
-                      <p className="text-body-sm text-dark-on-surface-variant">Only confirmed details appear as facts. Everything else says “To be confirmed”. Edit the text directly.</p>
-                      <button type="button" className={btn} onClick={() => { setBriefDirty(false); setBrief(buildBrief(a, items)); }}>Rebuild from items</button>
+                      <p className="text-body-sm text-dark-on-surface-variant">Confirmed details and user-recorded answers are separated. Unresolved items say “To be confirmed”. Manual text edits are saved separately.</p>
+                      <button type="button" className={btn} onClick={() => { if(!briefDirty||window.confirm("Replace your manually edited brief with the current review?")){setBriefDirty(false);setBrief("");} }}>Rebuild from items</button>
                     </div>
-                    <textarea aria-label="Draft brief" rows={20} value={brief} onChange={(e) => { setBrief(e.target.value); setBriefDirty(true); }}
+                    {briefDirty&&<p role="status" className="text-dark-secondary text-body-sm">Manual edits are saved. Rebuild to incorporate newer changes to the review.</p>}
+                    <textarea aria-label="Draft brief" rows={20} value={draft} onChange={(e) => { setBrief(e.target.value); setBriefDirty(true); }}
                       className="w-full rounded bg-dark-surface border border-dark-outline-variant p-gutter-md font-mono text-mono-sm text-dark-on-surface focus:border-dark-primary focus:ring-1 focus:ring-dark-primary" />
                   </div>
                 )}
 
                 {tab === "checklist" && (
                   <div role="tabpanel" className={`${card} p-gutter-md flex flex-col gap-gutter-sm`}>
-                    <p className="text-body-sm text-dark-on-surface-variant">Decisions this kind of project needs. Tick a row when you have dealt with it.</p>
+                    <p className="text-body-sm text-dark-on-surface-variant">Confirmed deliverables and project decisions. Tick a row when addressed; an unchecked decision is not automatically confirmed.</p>
                     <div className="overflow-x-auto">
                       <table className="w-full text-body-md">
                         <thead>
@@ -564,10 +560,12 @@ export default function Workspace() {
                   <div role="tabpanel" className={`${card} p-gutter-md flex flex-col gap-gutter-sm`}>
                     <div className="flex items-center justify-between gap-gutter-sm">
                       <p className="text-body-sm text-dark-on-surface-variant">Most important first. A detail comes after the question it depends on. Edit freely before sending; nothing is sent for you.</p>
-                      <button type="button" className={btn} onClick={() => { setQDirty(false); setQtext(questionsToText(buildQuestions(items))); }}>Rebuild from items</button>
+                      <button type="button" className={btn} onClick={() => { if(!qDirty||window.confirm("Replace your manually edited questions with the current review?")){setQDirty(false);setQtext("");} }}>Rebuild from items</button>
                     </div>
-                    <textarea aria-label="Questions for the client" rows={16} value={qtext} onChange={(e) => { setQtext(e.target.value); setQDirty(true); }}
+                    {qDirty&&<p role="status" className="text-dark-secondary text-body-sm">Manual edits are saved. Rebuild to sync them with the latest answers.</p>}
+                    <textarea aria-label="Questions for the client" rows={16} value={questionDraft} onChange={(e) => { setQtext(e.target.value); setQDirty(true); }}
                       className="w-full rounded bg-dark-surface border border-dark-outline-variant p-gutter-md font-mono text-mono-sm text-dark-on-surface focus:border-dark-primary focus:ring-1 focus:ring-dark-primary" />
+                    <ClarificationPanel key={curId} items={items} onAnswer={recordAnswer}/>
                   </div>
                 )}
               </section>

@@ -18,3 +18,6 @@ out/
 
 # TypeScript generated files
 *.tsbuildinfo
+# Browser test artifacts
+playwright-report/
+test-results/

@@ -8,6 +8,7 @@ const hits = new Map<string, number[]>();
 
 function limited(ip: string) {
   const now = Date.now();
+  if(hits.size>1000) { for(const [id,ts] of hits) if(!ts.some(t=>now-t<60000)) hits.delete(id); if(hits.size>1000) hits.delete(hits.keys().next().value!); }
   const recent = (hits.get(ip) ?? []).filter((t) => now - t < 60_000);
   recent.push(now);
   hits.set(ip, recent);
@@ -17,9 +18,12 @@ function limited(ip: string) {
 export async function POST(req: NextRequest) {
   const ip = req.headers.get("x-forwarded-for")?.split(",")[0]?.trim() ?? "local";
   if (limited(ip)) return NextResponse.json({ error: "Too many requests. Please wait a minute." }, { status: 429 });
+  const length=Number(req.headers.get("content-length")??0);
+  if(length>65536)return NextResponse.json({error:"Request body too large."},{status:413});
   let body: { text?: unknown; type?: unknown; useModel?: unknown };
   try {
     body = await req.json();
+    if (!body || typeof body !== "object" || Array.isArray(body)) throw new Error("Invalid body");
   } catch {
     return NextResponse.json({ error: "Invalid request." }, { status: 400 });
   }

@@ -27,9 +27,8 @@ for (const c of gold.cases) {
     }
     ok(!(i.status === "CONFIRMED" && !i.quote), `case ${c.id}: CONFIRMED without quote (${i.text})`);
   }
-  // spans of visible items never overlap
-  const sp = visibleItems(a.items).filter((i) => !i.slotId && i.start !== undefined && i.status !== "MISSING").sort((x, y) => x.start! - y.start!);
-  for (let k = 1; k < sp.length; k++) ok(sp[k].start! >= sp[k - 1].end!, `case ${c.id}: overlapping spans`);
+  // Overlap is intentional for independent decisions supported by one phrase.
+  // Every range is checked above against the original text.
 }
 console.log(`checked ${quotes} quotes over ${gold.cases.length} cases`);
 
@@ -53,7 +52,7 @@ const a = analyze(s);
 const by = (l: string) => a.items.find((i) => i.label === l || i.text.startsWith(l));
 ok(a.typeId === "ecommerce", "type should be ecommerce");
 ok(by("Main deliverable")?.status === "CONFIRMED", "deliverable confirmed");
-ok(by("Online payments")?.status === "CONFIRMED", "payments confirmed");
+ok(by("Payment method")?.status === "CONFIRMED", "payments confirmed");
 ok(by("Payment provider")?.status === "MISSING" && by("Payment provider")?.raisedBy === "payment gateway", "provider missing, raised by payment gateway");
 ok(by("Deadline")?.status === "UNCLEAR", "deadline unclear (before Pongal)");
 ok(a.items.some((i) => i.quote === "modern" && i.status === "UNCLEAR"), "modern unclear");

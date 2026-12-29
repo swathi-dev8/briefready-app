@@ -31,11 +31,11 @@ export interface ProjectType {
 }
 
 const MONTHS = "jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sept?(?:ember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?";
-const DATE_RE = new RegExp(
+export const DATE_RE = new RegExp(
   String.raw`\b\d{1,2}(?:st|nd|rd|th)?\s+(?:of\s+)?(?:${MONTHS})\.?(?:\s+\d{4})?\b|\b(?:${MONTHS})\.?\s+\d{1,2}(?:st|nd|rd|th)?(?:,?\s+\d{4})?\b|\b\d{1,2}[\/.-]\d{1,2}[\/.-]\d{2,4}\b`,
   "i"
 );
-const MONEY_RE =
+export const MONEY_RE =
   /(?:₹|\brs\.?|\binr\b|\busd\b|\$|€|£)\s?\d[\d,]*(?:\.\d+)?(?:\s?(?:k\b|lakhs?\b|lacs?\b))?|\b\d[\d,]*\s?(?:rupees|dollars|usd|inr|bucks)\b/i;
 const NUM = "(?:\\d+|one|two|three|four|five|six|seven|eight|nine|ten|twelve|fifteen|twenty)";
 
@@ -63,7 +63,8 @@ const COMMON: Slot[] = [
   {
     id: "done", label: "Definition of done", tier: "IMPORTANT", kind: "Constraint", common: true,
     why: "Without agreed acceptance criteria, sign-off turns into an argument.",
-    confirm: [/\b(?:acceptance criteria|definition of done|sign[- ]off|handover|considered (?:done|complete)|complete when)\b/i],
+    confirm: [/\b(?:acceptance criteria|definition of done|considered (?:done|complete)|complete when|accepted when)\s*(?::|is|are|when)?\s+[^.;!?\n]{4,100}/i],
+    unclear: [{re: /\b(?:acceptance criteria|definition of done|sign[- ]off|handover)\b/i, code: "INCOMPLETE", note: "Completion is mentioned but the criteria are not stated."}],
     question: "How will you decide that the work is finished and accepted?",
     options: ["I review and approve each stage", "A checklist we agree up front", "When it goes live"],
   },
@@ -85,7 +86,7 @@ const COMMON: Slot[] = [
 const CONTENT: Slot = {
   id: "content", label: "Who provides content (text, photos, logo)", tier: "IMPORTANT", kind: "Responsibility",
   why: "Late or missing content is a common reason projects slip.",
-  confirm: [/\b(?:i|we)(?:'ll|\s+will|\s+can)?\s+(?:send|provide|share|supply|give)\s+[^.,;]{3,50}?(?=\s+(?:next|this|by|on|before|tomorrow|after|later)\b|[.,;!?]|$)/i, /\b(?:you|client)\s+(?:provide|supply|write)\s+[^.,;]{3,40}/i],
+  confirm: [/\b(?:i|we|(?:the )?client)(?:['’]ll|\s+will|\s+can)?\s+(?:send|provide|share|supply|give)\s+[^.,;]{3,50}?(?=\s+(?:next|this|by|on|before|tomorrow|after|later)\b|[.,;!?]|$)/i, /\b(?:you|client)\s+(?:provide|supply|write)\s+[^.,;]{3,40}/i],
   question: "Who will provide the text, photos and logo, and by when?",
   options: ["I will provide everything", "You write the text, I give photos", "You source everything"],
 };
@@ -93,7 +94,8 @@ const CONTENT: Slot = {
 const DESIGN_ASSETS: Slot = {
   id: "assets", label: "Brand assets (logo, colours, designs)", tier: "IMPORTANT", kind: "Constraint",
   why: "Existing brand rules change the amount of design work.",
-  confirm: [/\b(?:logo|brand colou?rs?|brand guidelines|style guide|figma|mockups?|wireframes?)\b/i],
+  confirm: [/\b(?:i|we|client)(?:\s+already)?\s+(?:have|will (?:send|share|provide))\s+(?:a |the |our |my )?(?:logo|brand colou?rs?|brand guidelines|style guide|figma|mockups?|wireframes?)\b/i],
+  unclear: [{re:/\b(?:logo|brand colou?rs?|brand guidelines|style guide|figma|mockups?|wireframes?)\b/i,code:"INCOMPLETE",note:"Brand assets are mentioned, but responsibility is not clear."}],
   question: "Do you have a logo, brand colours or designs we should follow?",
   options: ["Yes, I will share them", "Only a logo", "No, please create them"],
 };
@@ -134,9 +136,10 @@ const ECOM_SLOTS: Slot[] = [
     options: ["Under 20", "20 to 100", "More than 100"],
   },
   {
-    id: "payments", label: "Online payments", tier: "BLOCKER", kind: "Constraint",
+    id: "payments", label: "Payment method", tier: "BLOCKER", kind: "Constraint",
     why: "Taking payments is the core of a shop and has legal and technical steps.",
-    confirm: [/\b(?:payment gateway|payments?|checkout|pay online|upi|cash on delivery|cod)\b/i],
+    confirm: [/\b(?:payment gateway|online payments?|pay online|upi|cash on delivery|cod)\b/i],
+    unclear: [{re:/\b(?:payments?|checkout|pay (?:me|us|directly))\b/i, code:"INCOMPLETE",note:"Payment is mentioned but its method is not settled."}],
     question: "Should customers pay online at checkout?",
     options: ["Yes, online payment", "Cash on delivery only", "Both"],
   },
@@ -147,6 +150,14 @@ const ECOM_SLOTS: Slot[] = [
     confirm: [/\b(?:razorpay|stripe|paypal|paytm|phonepe|cashfree|payu|ccavenue|instamojo)\b/i],
     question: "Which payment provider do you prefer?",
     options: ["Razorpay", "Stripe", "PayPal", "Not decided"],
+  },
+  {
+    id: "refunds", label: "Refund handling", tier: "IMPORTANT", kind: "Constraint", dependsOn: "payments",
+    why: "Online payment workflows need a decision about refunds.",
+    triggers: [/\bpayment gateway\b/i, /\bonline payments?\b/i, /\bpay online\b/i],
+    confirm: [/\b(?:refunds? (?:will|must|are|can) be [^.;!?\n]{3,80}|no refunds?)\b/i],
+    question: "How should refunds and failed payments be handled?",
+    options: ["Manual handling by the owner", "Automated refund workflow", "Not decided"],
   },
   {
     id: "shipping", label: "Shipping and delivery", tier: "IMPORTANT", kind: "Constraint",
@@ -179,6 +190,14 @@ const WEBAPP_SLOTS: Slot[] = [
     confirm: [/\b(?:google|otp|email and password|password|sso|magic link|oauth)\b/i],
     question: "How should people sign in?",
     options: ["Email and password", "Google sign-in", "Phone OTP"],
+  },
+  {
+    id: "recovery", label: "Account recovery", tier: "IMPORTANT", kind: "Constraint", dependsOn: "auth",
+    why: "Users may need a recovery path depending on the sign-in method.",
+    triggers: [/\blog ?in\b/i, /\bsign[- ]?(?:in|up)\b/i],
+    confirm: [/\b(?:forgot password|password reset|account recovery)\b/i],
+    question: "How should users recover access if they cannot sign in?",
+    options: ["Email or OTP recovery", "Admin helps users recover access", "Not decided"],
   },
   {
     id: "data", label: "Main records the app handles", tier: "BLOCKER", kind: "Constraint",
@@ -234,6 +253,7 @@ const MOBILE_SLOTS: Slot[] = [
   },
   { ...WEBAPP_SLOTS[0], id: "auth" },
   { ...WEBAPP_SLOTS[1], id: "signin" },
+  { ...WEBAPP_SLOTS[2], id: "recovery" },
 ];
 
 const BRAND_SLOTS: Slot[] = [
